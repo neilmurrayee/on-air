@@ -23,6 +23,7 @@ enum Prefs {
             Key.position: Position.bottomEdge.rawValue,
             Key.behindDock: true,
             Key.ignoredDeviceUIDs: [String](),
+            Key.zoomMuteAware: false,
         ])
     }
 
@@ -42,6 +43,7 @@ enum Prefs {
         static let lastDockHeight = "lastDockHeight"
         static let behindDock = "behindDock"
         static let ignoredDeviceUIDs = "ignoredDeviceUIDs"
+        static let zoomMuteAware = "zoomMuteAware"
     }
 
     enum Position: String {
@@ -132,6 +134,13 @@ enum Prefs {
     static var ignoredDeviceUIDs: Set<String> {
         get { Set(d.stringArray(forKey: Key.ignoredDeviceUIDs) ?? []) }
         set { d.set(Array(newValue).sorted(), forKey: Key.ignoredDeviceUIDs) }
+    }
+
+    /// While Zoom alone has the mic, let its own mute decide whether the mic counts.
+    /// Off by default: reading Zoom's menu needs the Accessibility permission.
+    static var zoomMuteAware: Bool {
+        get { d.bool(forKey: Key.zoomMuteAware) }
+        set { d.set(newValue, forKey: Key.zoomMuteAware) }
     }
 
     static func toggleIgnored(_ uid: String) {

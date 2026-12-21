@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -46,6 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pendingHide = nil
             let text = bannerText()
             if banner.isShowing { banner.update(text: text) } else { banner.show(text: text) }
+        } else if banner.isShowing, monitor.mutedInZoom {
+            // A mute in Zoom is deliberate and does not flicker: nothing to wait out.
+            pendingHide?.cancel()
+            pendingHide = nil
+            banner.hide()
         } else if banner.isShowing, pendingHide == nil {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -91,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let fields = "watchCam=\(Prefs.watchCamera) watchMic=\(Prefs.watchMic)"
             + " cam=\(monitor.cameraIsLive) mic=\(monitor.micIsLive) live=\(monitor.isLive)"
             + " showing=\(banner.isShowing) apps=\(monitor.liveAppNames)"
+            + (Prefs.zoomMuteAware ? " zoomMuted=\(monitor.zoomMuted.map { "\($0)" } ?? "unknown")" : "")
             + String(format: " read=%.1fms", monitor.lastReadDuration * 1000)
         print("[\(stamp)] \(fields)")
         fflush(stdout)
@@ -144,7 +151,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ? "Camera: idle"
             : "Camera: \(cameras.map(\.name).joined(separator: ", "))"))
 
-        if !apps.isEmpty {
+        if monitor.mutedInZoom {
+            menu.addItem(disabled("Microphone: muted in Zoom"))
+        } else if !apps.isEmpty {
             menu.addItem(disabled("Microphone: \(apps.map(\.name).joined(separator: ", "))"))
         } else if !mics.isEmpty {
             menu.addItem(disabled("Microphone: \(mics.map(\.name).joined(separator: ", "))"))
@@ -157,6 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // --- What to watch ---
         menu.addItem(check("Watch camera", #selector(toggleWatchCamera), Prefs.watchCamera))
         menu.addItem(check("Watch microphone", #selector(toggleWatchMic), Prefs.watchMic))
+        menu.addItem(check("Only when unmuted in Zoom (needs Accessibility)",
+                           #selector(toggleZoomMuteAware), Prefs.zoomMuteAware))
+        if Prefs.zoomMuteAware && !AXIsProcessTrusted() {
+            menu.addItem(disabled("Accessibility is off, so Zoom always counts"))
+        }
 
         menu.addItem(.separator())
 
@@ -257,6 +271,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleWatchMic() {
         Prefs.watchMic.toggle()
+        monitor.refresh()
+    }
+
+    @objc private func toggleZoomMuteAware() {
+        Prefs.zoomMuteAware.toggle()
+        // Turning it on asks macOS for the permission; its dialog offers to open
+        // System Settings. Until it is granted, Zoom counts as live, as before.
+        if Prefs.zoomMuteAware {
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+        }
         monitor.refresh()
     }
 
