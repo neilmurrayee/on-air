@@ -40,8 +40,10 @@ func mic(_ uid: String, live: Bool = true) -> Device {
 func app(_ uid: String, _ name: String, pid: pid_t = 1) -> AudioApp {
     AudioApp(pid: pid, uid: uid, name: name)
 }
-func snapshot(_ devices: [Device] = [], _ apps: [AudioApp] = []) -> HardwareReader.Snapshot {
-    HardwareReader.Snapshot(devices: devices, inputApps: apps, duration: 0)
+func zoom() -> AudioApp { app(ZoomMuteReader.bundleID, "zoom.us", pid: 9) }
+func snapshot(_ devices: [Device] = [], _ apps: [AudioApp] = [],
+              zoomMuted: Bool? = nil) -> HardwareReader.Snapshot {
+    HardwareReader.Snapshot(devices: devices, inputApps: apps, duration: 0, zoomMuted: zoomMuted)
 }
 
 /// A monitor that counts its change notifications.
@@ -130,6 +132,81 @@ if !benchOnly {
         m.apply(snapshot([cam("c1")]))
         m.refresh()
         check(changes() == 2, "got \(changes())")
+    }
+
+    test("Zoom mute-aware is off by default: a muted Zoom still counts") {
+        let (m, _) = countingMonitor()
+        m.apply(snapshot([mic("m1")], [zoom()], zoomMuted: true))
+        check(m.micIsLive && !m.mutedInZoom, "should be live")
+    }
+
+    test("muted in Zoom takes the mic down, unmuting brings it back") {
+        Prefs.zoomMuteAware = true
+        let (m, changes) = countingMonitor()
+        m.apply(snapshot([mic("m1")], [zoom()], zoomMuted: false))
+        check(m.micIsLive, "unmuted: live")
+        m.apply(snapshot([mic("m1")], [zoom()], zoomMuted: true))
+        check(!m.isLive && m.mutedInZoom, "muted: not live")
+        m.apply(snapshot([mic("m1")], [zoom()], zoomMuted: false))
+        check(m.isLive, "unmuted again: live")
+        check(changes() == 3, "got \(changes())")
+    }
+
+    test("when Zoom's state can't be read, the mic stays live") {
+        Prefs.zoomMuteAware = true
+        let (m, _) = countingMonitor()
+        m.apply(snapshot([mic("m1")], [zoom()], zoomMuted: nil))
+        check(m.micIsLive, "unknown must count as live")
+    }
+
+    test("another app on the mic keeps it live while muted in Zoom") {
+        Prefs.zoomMuteAware = true
+        let (m, _) = countingMonitor()
+        m.apply(snapshot([mic("m1")], [zoom(), app("com.google.Chrome", "Google Chrome", pid: 2)], zoomMuted: true))
+        check(m.micIsLive && m.liveAppNames == ["zoom.us", "Google Chrome"], "\(m.liveAppNames)")
+    }
+
+    test("the camera still counts while muted in Zoom") {
+        Prefs.zoomMuteAware = true
+        let (m, _) = countingMonitor()
+        m.apply(snapshot([cam("c1"), mic("m1")], [zoom()], zoomMuted: true))
+        check(m.isLive && m.cameraIsLive && !m.micIsLive, "cam=\(m.cameraIsLive) mic=\(m.micIsLive)")
+    }
+
+    test("turning the Zoom mode off brings a muted Zoom back at once") {
+        Prefs.zoomMuteAware = true
+        let (m, _) = countingMonitor()
+        m.apply(snapshot([mic("m1")], [zoom()], zoomMuted: true))
+        Prefs.zoomMuteAware = false
+        m.refresh()
+        check(m.micIsLive, "mode off: live again without a new reading")
+    }
+
+    test("Zoom's menu titles: mute means live, unmute means muted, others unknown") {
+        let t = ZoomMuteReader.Titles(mute: ["mute audio"], unmute: ["unmute audio"])
+        check(ZoomMuteReader.muted(title: "Mute audio", t) == false, "mute item: live")
+        check(ZoomMuteReader.muted(title: "Unmute Audio", t) == true, "unmute item: muted, any case")
+        check(ZoomMuteReader.muted(title: "Leave Meeting", t) == nil, "unknown title")
+        let both = ZoomMuteReader.Titles(mute: ["x"], unmute: ["x"])
+        check(ZoomMuteReader.muted(title: "x", both) == false, "ambiguous counts as live")
+    }
+
+    test("Zoom's titles load from its translation files, every language") {
+        let fake = FileManager.default.temporaryDirectory.appendingPathComponent("FakeZoom-\(getpid()).app")
+        defer { try? FileManager.default.removeItem(at: fake) }
+        let files = [
+            "en": "\"Mute Audio\" = \"Mute audio\";\n\"Unmute Audio\" = \"Unmute audio\";\n\"Mute\" = \"Mute\";",
+            "de": "\"Mute Audio\" = \"Audio stummschalten\";\n\"Unmute Audio\" = \"Stummschaltung für Audio aufheben\";",
+        ]
+        for (lang, text) in files {
+            let dir = fake.appendingPathComponent("Contents/Resources/\(lang).lproj")
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            // Zoom's own files are UTF-16.
+            try! text.write(to: dir.appendingPathComponent("Localizable.strings"), atomically: true, encoding: .utf16)
+        }
+        let t = ZoomMuteReader.loadTitles(appURL: fake)
+        check(t.mute == ["mute audio", "audio stummschalten"], "\(t.mute)")
+        check(t.unmute == ["unmute audio", "stummschaltung für audio aufheben"], "\(t.unmute)")
     }
 
     // A 1000x800 screen whose Dock claims the bottom 60 points.
