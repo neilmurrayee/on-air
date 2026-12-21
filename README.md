@@ -73,7 +73,8 @@ That keeps the audio service's extra load under 1% of its CPU, and neither the
 camera nor your call app notices.
 
 **None of this requires any permission**, and the app never opens a camera or mic
-itself, so it never lights the orange/green privacy dot on its own.
+itself, so it never lights the orange/green privacy dot on its own. The one
+exception is the opt-in Zoom mode below, which needs Accessibility.
 
 ## Meetings, automatically
 
@@ -85,9 +86,43 @@ built-in mic. Coming off air waits a further two seconds, because apps genuinely
 release the microphone when you hit mute — without the delay the bar would flicker
 every time you muted and unmuted mid-call.
 
+## Only when unmuted in Zoom (opt-in)
+
+Zoom keeps the microphone open for the whole call, muted or not, so the bar stays
+up from start to finish. Turn on **Only when unmuted in Zoom** and, while Zoom is
+the only app on the microphone, the bar follows Zoom's own mute instead: it shows
+while you are unmuted and goes away when you mute. Handy for noticing you are live
+again after a breakout room.
+
+No audio signal can tell: Zoom's microphone stream keeps running while you are
+muted, and the system's per-app "input muted" flag can only be read by the app
+itself. Zoom has no AppleScript dictionary either. Its menu bar does tell: during a
+meeting it offers *Mute audio* while you are live and *Unmute audio* while you are
+muted. On Air reads that one title, matched against Zoom's own translation files,
+so every language Zoom ships works.
+
+- **It needs the Accessibility permission**, because reading another app's menu
+  does. Turning the option on asks for it; allow On Air in System Settings ›
+  Privacy & Security › Accessibility. On Air only reads titles in Zoom's menu
+  bar. It never clicks, types or reads anything else.
+- **Any doubt shows the bar.** No permission, not in a meeting, a title it doesn't
+  recognise, Zoom not answering: all count as live, just as without the option.
+  A false alarm beats a missed one.
+- **Only Zoom, and only when Zoom has the mic to itself.** If another app is
+  recording too, the mic counts as before. The camera always counts: muted with
+  your video on still shows "Camera on".
+- **Quick, and only during calls.** Unmuting changes nothing the system reports,
+  and Zoom posts no accessibility notification that reliably marks it, so while
+  Zoom is on the mic On Air re-reads that one menu title four times a second, a
+  single small request each time. The bar shows within a quarter of a second of
+  unmuting and goes away at once when you mute, without the usual two-second
+  wait. When Zoom leaves the mic, the checking stops.
+
 ## Menu options
 
 - **Watch camera / Watch microphone** — which of the two raise the banner.
+- **Only when unmuted in Zoom (needs Accessibility)** — off by default. While Zoom
+  alone has the mic, the bar follows Zoom's mute button. See above.
 - **Position** — bottom edge (default), above the Dock, or automatic (bottom edge
   when the Dock is hidden, above it when it isn't).
 - **Height** — "Match the Dock" (default) sizes the bar to the exact strip the Dock
@@ -140,6 +175,10 @@ It prints a line for every check, every three seconds or on a device change:
 
 If `live=true` when you are not in a meeting, find the culprit in `apps=` or in the
 menu's status lines and add it to **Ignore**.
+
+With **Only when unmuted in Zoom** on, each line also ends in `zoomMuted=`: `true`
+or `false` while Zoom is on the mic, `unknown` when Zoom is not on the mic or its
+state can't be read.
 
 ## Sharing it with someone else
 
@@ -211,6 +250,15 @@ runtime, which notarisation requires.
   hand; the multi-display and side-mounted-Dock paths are reasoned-through but have
   not been exercised on real hardware.
 - `com.local.onair` is a placeholder bundle identifier.
+- The Zoom mode was tested only with the Zoom desktop app, versions 7.1.9 and
+  7.2.5, in English, on macOS 27.2 (Apple Silicon). Breakout rooms, webinars,
+  other languages and Zoom in a browser have not been tried. If a Zoom update
+  renames its menu strings, the mode quietly stops working and the bar shows as
+  it would without it.
+- An ad-hoc signed app loses its Accessibility permission on every rebuild, and
+  each build adds another "On Air" to the list. After `./build.sh --install`,
+  clear the old entries with `tccutil reset Accessibility com.local.onair`, then
+  allow On Air again. A Developer ID signature avoids this.
 
 ## Licence
 

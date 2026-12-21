@@ -53,10 +53,17 @@ final class MediaMonitor {
     /// How long the last hardware read took, for the debug trace.
     private(set) var lastReadDuration: TimeInterval = 0
 
+    /// Zoom's mute state from the last reading: true muted, false live, nil can't
+    /// tell or not asked (the opt-in mode is off, or Zoom is not on the mic).
+    private(set) var zoomMuted: Bool?
+
     private let queue: DispatchQueue
     private let reader: HardwareReader      // only ever touched on `queue`
     private var timer: DispatchSourceTimer?
     private var readPending = false         // only ever touched on `queue`
+    private let zoom = ZoomMuteReader()     // only ever touched on `queue`
+    private var last: HardwareReader.Snapshot?  // only ever touched on `queue`
+    private var zoomPollPending = false     // only ever touched on `queue`
 
     init() {
         let queue = DispatchQueue(label: "com.local.onair.monitor", qos: .utility)
@@ -82,16 +89,25 @@ final class MediaMonitor {
         return devices.filter { $0.kind == .camera && $0.inUse && !ignored.contains($0.uid) }
     }
 
+    /// "Only when unmuted in Zoom" is on, Zoom alone has the mic, and it says muted.
+    /// Any other app on the mic, or any doubt about Zoom, leaves the mic live.
+    var mutedInZoom: Bool {
+        guard Prefs.zoomMuteAware, zoomMuted == true else { return false }
+        let ignored = Prefs.ignoredDeviceUIDs
+        let apps = inputApps.filter { !ignored.contains($0.uid) }
+        return !apps.isEmpty && apps.allSatisfy { $0.uid == ZoomMuteReader.bundleID }
+    }
+
     /// Mic *devices* that are live, watched, and not ignored.
     var activeMicDevices: [Device] {
-        guard Prefs.watchMic else { return [] }
+        guard Prefs.watchMic, !mutedInZoom else { return [] }
         let ignored = Prefs.ignoredDeviceUIDs
         return devices.filter { $0.kind == .microphone && $0.inUse && !ignored.contains($0.uid) }
     }
 
     /// Apps recording input that are watched and not ignored.
     var activeInputApps: [AudioApp] {
-        guard Prefs.watchMic else { return [] }
+        guard Prefs.watchMic, !mutedInZoom else { return [] }
         let ignored = Prefs.ignoredDeviceUIDs
         return inputApps.filter { !ignored.contains($0.uid) }
     }
@@ -131,8 +147,41 @@ final class MediaMonitor {
 
     /// On `queue`: read now and hand the result to the main thread.
     private func read() {
-        let snapshot = reader.read()
+        var snapshot = reader.read()
+        snapshot.zoomMuted = readZoom(snapshot)
+        last = snapshot
         DispatchQueue.main.async { [weak self] in self?.apply(snapshot) }
+    }
+
+    /// On `queue`: Zoom's mute state, if the opt-in mode is on and Zoom is on the mic.
+    /// Unmuting changes nothing CoreAudio reports, so the device listener never
+    /// fires for it, and no accessibility notification from Zoom reliably marks it
+    /// either (tested); while Zoom is on the mic its menu is re-read four times a second
+    /// instead, so the banner follows within a quarter of a second.
+    private func readZoom(_ snapshot: HardwareReader.Snapshot) -> Bool? {
+        guard Prefs.zoomMuteAware,
+              let pid = snapshot.inputApps.first(where: { $0.uid == ZoomMuteReader.bundleID })?.pid
+        else { return nil }
+        pollZoomSoon()
+        return zoom.read(pid: pid)
+    }
+
+    /// On `queue`: shortly, re-read Zoom's menu against the last hardware reading,
+    /// and hand it on only if the mute state changed. Each re-read schedules the
+    /// next, so this stops by itself once Zoom leaves the mic.
+    private func pollZoomSoon() {
+        guard !zoomPollPending else { return }
+        zoomPollPending = true
+        queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            self.zoomPollPending = false
+            guard var snapshot = self.last else { return }
+            let muted = self.readZoom(snapshot)
+            guard muted != snapshot.zoomMuted else { return }
+            snapshot.zoomMuted = muted
+            self.last = snapshot
+            DispatchQueue.main.async { [weak self] in self?.apply(snapshot) }
+        }
     }
 
     /// On `queue`: read shortly, folding a burst of device notifications (a call
@@ -161,6 +210,7 @@ final class MediaMonitor {
     func apply(_ snapshot: HardwareReader.Snapshot) {
         devices = snapshot.devices
         inputApps = snapshot.inputApps
+        zoomMuted = snapshot.zoomMuted
         lastReadDuration = snapshot.duration
 
         let current = fingerprint
@@ -191,6 +241,7 @@ final class HardwareReader {
         var devices: [Device]
         var inputApps: [AudioApp]
         var duration: TimeInterval
+        var zoomMuted: Bool? = nil      // filled in by MediaMonitor, not read from hardware
     }
 
     private struct DeviceInfo { let uid: String; let name: String }
